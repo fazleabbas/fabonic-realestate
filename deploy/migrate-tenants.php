@@ -3,7 +3,8 @@
  * FIS Real Estate — tenant schema migration runner.
  *
  * Applies schema updates using each site's config/database.php. When a master
- * site is supplied, it receives the lease billing column migration.
+ * site is supplied, its database receives the lease billing migration if it
+ * hosts leases. The central SaaS database is skipped.
  *
  * Passwords are never printed, logged or passed on a command line.
  *
@@ -240,6 +241,22 @@ foreach ($dirs as $dir) {
     }
 
     if ($isMaster || $leaseBillingOnly) {
+        $check = $pdo->prepare("SELECT TABLE_NAME FROM information_schema.TABLES
+                                WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'
+                                  AND TABLE_NAME IN ('leases', 'subscriptions', 'trial_requests')");
+        $check->execute([$cfg['DB_NAME']]);
+        $availableTables = $check->fetchAll(PDO::FETCH_COLUMN);
+        if (!in_array('leases', $availableTables, true)) {
+            if ($isMaster && in_array('subscriptions', $availableTables, true)
+                          && in_array('trial_requests', $availableTables, true)) {
+                echo "    not applicable   central SaaS database has no leases table\n";
+            } else {
+                echo "    FAILED           no leases table in {$cfg['DB_NAME']}\n";
+                $failed++;
+            }
+            continue;
+        }
+
         [$added, $errors] = migrateColumns($pdo, $cfg['DB_NAME'], ['leases' => $OTHER_COLUMNS['leases']], $dryRun);
         $totalAdded += $added;
         $failed += $errors;
