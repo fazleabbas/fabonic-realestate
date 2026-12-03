@@ -36,8 +36,11 @@ if (!canAccessUnit($id)) {
 
 $pageTitle = __('edit') . ' - ' . $unit['unit_number'];
 
-// Get properties for dropdown
-$properties = $conn->query("SELECT id, name, property_type FROM properties WHERE status = 'active'" . propertyScopeSql('id') . " ORDER BY name ASC")->fetchAll();
+// Keep the unit's current property selectable even if it is no longer active.
+$stmt = $conn->prepare("SELECT id, name, property_type FROM properties
+    WHERE (status = 'active' OR id = :current_property_id)" . propertyScopeSql('id') . " ORDER BY name ASC");
+$stmt->execute(['current_property_id' => $unit['property_id']]);
+$properties = array_column($stmt->fetchAll(), null, 'id');
 
 // Supported currencies
 $currencies = json_decode(getSetting('supported_currencies_json', '["TZS","USD","KES","UGX"]'), true) ?: ['TZS'];
@@ -65,13 +68,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $validTypes = ['apartment','room','shop','office','warehouse','plot','house','flat','hostel','godown'];
     $validStatuses = ['vacant','occupied','maintenance','reserved'];
 
-    if (!$unit['property_id']) $errors[] = __('property_required', 'Property is required');
+    $validProperty = isset($properties[$unit['property_id']]);
+    if (!$unit['property_id']) {
+        $errors[] = __('property_required', 'Property is required');
+    } elseif (!$validProperty) {
+        $errors[] = __('select_property', 'Select Property');
+    }
     if ($unit['unit_number'] === '') $errors[] = __('unit_number_required', 'Unit number is required');
     if (!in_array($unit['unit_type'], $validTypes)) $errors[] = __('invalid_unit_type', 'Invalid unit type');
     if (!in_array($unit['status'], $validStatuses)) $errors[] = __('invalid_status', 'Invalid status');
 
     // Check unique unit_number within property (exclude self)
-    if ($unit['property_id'] && $unit['unit_number'] !== '') {
+    if ($validProperty && $unit['unit_number'] !== '') {
         $dupeCheck = $conn->prepare("SELECT id FROM units WHERE property_id = :pid AND unit_number = :num AND id != :id");
         $dupeCheck->execute(['pid' => $unit['property_id'], 'num' => $unit['unit_number'], 'id' => $id]);
         if ($dupeCheck->fetch()) {
