@@ -176,8 +176,8 @@ done
 
 # 2. Database, before any code reaches a tenant.
 if [ "$MIGRATE" = 1 ]; then
-    echo; echo "== Migrating tenant databases"
-    php "$TEMPLATE/deploy/migrate-tenants.php" || {
+    echo; echo "== Migrating tenant databases and checking master lease billing"
+    php "$TEMPLATE/deploy/migrate-tenants.php" --master="$MASTER" || {
         echo; echo "MIGRATION FAILED — code was NOT sent to tenants. Fix the problem above, then run this again." >&2
         exit 1
     }

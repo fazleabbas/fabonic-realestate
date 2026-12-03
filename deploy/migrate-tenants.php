@@ -2,9 +2,8 @@
 /**
  * FIS Real Estate — tenant schema migration runner.
  *
- * Applies the TIN + Next of Kin columns to every tenant database. Each tenant
- * has its own MySQL user, so rather than asking for a dozen passwords this reads
- * the credentials out of each tenant's own config/database.php.
+ * Applies schema updates using each site's config/database.php. When a master
+ * site is supplied, it receives the lease billing column migration.
  *
  * Passwords are never printed, logged or passed on a command line.
  *
@@ -16,6 +15,7 @@
  *   php re_tenant_template/deploy/migrate-tenants.php
  *   php re_tenant_template/deploy/migrate-tenants.php --root=/some/other/re_tenants
  *   php re_tenant_template/deploy/migrate-tenants.php --only=demo
+ *   php re_tenant_template/deploy/migrate-tenants.php --master=/home/realcotz/public_html --lease-billing-only --dry-run
  *
  * Safe to re-run: existing columns are reported as "already present".
  */
@@ -107,14 +107,23 @@ $SQL_FILES = [
 
 // ---- arguments ----
 $root = '/home/realcotz/public_html/re_tenants';
+$master = null;
 $dryRun = false;
 $only = null;
+$leaseBillingOnly = false;
 
 foreach (array_slice($argv, 1) as $arg) {
     if ($arg === '--dry-run')                  { $dryRun = true; }
+    elseif ($arg === '--lease-billing-only')   { $leaseBillingOnly = true; }
     elseif (strpos($arg, '--root=') === 0)     { $root = substr($arg, 7); }
+    elseif (strpos($arg, '--master=') === 0)   { $master = rtrim(substr($arg, 9), '/'); }
     elseif (strpos($arg, '--only=') === 0)     { $only = substr($arg, 7); }
     else { fwrite(STDERR, "unknown option: {$arg}\n"); exit(1); }
+}
+
+if ($master !== null && ($only !== null || $master === '')) {
+    fwrite(STDERR, "--master requires a site directory and cannot be combined with --only\n");
+    exit(1);
 }
 
 if (!is_dir($root)) {
@@ -148,6 +157,36 @@ function readTenantConfig($path) {
     return $out;
 }
 
+function migrateColumns(PDO $pdo, $database, array $tables, $dryRun) {
+    $added = 0;
+    $failed = 0;
+    $exists = $pdo->prepare("SELECT COUNT(*) FROM information_schema.COLUMNS
+                             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?");
+    foreach ($tables as $table => $cols) {
+        foreach ($cols as $col => $definition) {
+            $exists->execute([$database, $table, $col]);
+            if ((int) $exists->fetchColumn()) {
+                echo "    already present  {$table}.{$col}
+";
+                continue;
+            }
+            if ($dryRun) { echo "    WOULD ADD        {$table}.{$col}
+"; continue; }
+            try {
+                $pdo->exec("ALTER TABLE `{$table}` ADD COLUMN `{$col}` {$definition}");
+                echo "    added            {$table}.{$col}
+";
+                $added++;
+            } catch (PDOException $e) {
+                echo "    FAILED           {$table}.{$col}: " . $e->getMessage() . "
+";
+                $failed++;
+            }
+        }
+    }
+    return [$added, $failed];
+}
+
 $dirs = glob(rtrim($root, '/') . '/*', GLOB_ONLYDIR) ?: [];
 if ($only !== null) {
     $dirs = array_filter($dirs, function ($d) use ($only) { return basename($d) === $only; });
@@ -159,13 +198,17 @@ if (!$dirs) {
 }
 
 echo $dryRun ? "=== DRY RUN — no changes will be made ===\n\n" : "";
-echo 'Scanning ' . count($dirs) . " tenant(s) under {$root}\n\n";
+echo 'Scanning ' . count($dirs) . " tenant(s) under {$root}" . ($master === null ? '' : ' and the master site') . "\n\n";
+if ($master !== null) {
+    $dirs[] = $master;
+}
 
 $totalAdded = 0;
 $failed = 0;
 
 foreach ($dirs as $dir) {
-    $slug = basename($dir);
+    $isMaster = $dir === $master;
+    $slug = $isMaster ? 'master' : basename($dir);
     $configPath = $dir . '/config/database.php';
     echo "--> {$slug}\n";
 
@@ -193,6 +236,13 @@ foreach ($dirs as $dir) {
         // Deliberately does not echo the exception: DSNs can carry credentials.
         echo "    FAIL: cannot connect to {$cfg['DB_NAME']}\n";
         $failed++;
+        continue;
+    }
+
+    if ($isMaster || $leaseBillingOnly) {
+        [$added, $errors] = migrateColumns($pdo, $cfg['DB_NAME'], ['leases' => $OTHER_COLUMNS['leases']], $dryRun);
+        $totalAdded += $added;
+        $failed += $errors;
         continue;
     }
 
@@ -232,30 +282,9 @@ foreach ($dirs as $dir) {
     }
 
     // ---- columns on tables other than `tenants` ----
-    foreach ($OTHER_COLUMNS as $table => $cols) {
-        foreach ($cols as $col => $definition) {
-            $exists = $pdo->prepare("SELECT COUNT(*) FROM information_schema.COLUMNS
-                                     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?");
-            $exists->execute([$cfg['DB_NAME'], $table, $col]);
-            if ((int) $exists->fetchColumn()) {
-                echo "    already present  {$table}.{$col}
-";
-                continue;
-            }
-            if ($dryRun) { echo "    WOULD ADD        {$table}.{$col}
-"; continue; }
-            try {
-                $pdo->exec("ALTER TABLE `{$table}` ADD COLUMN `{$col}` {$definition}");
-                echo "    added            {$table}.{$col}
-";
-                $totalAdded++;
-            } catch (PDOException $e) {
-                echo "    FAILED           {$table}.{$col}: " . $e->getMessage() . "
-";
-                $failed++;
-            }
-        }
-    }
+    [$added, $errors] = migrateColumns($pdo, $cfg['DB_NAME'], $OTHER_COLUMNS, $dryRun);
+    $totalAdded += $added;
+    $failed += $errors;
 
     // ---- whole SQL files (ledger schema and seeds) ----
     foreach ($SQL_FILES as $file => $probeTable) {
