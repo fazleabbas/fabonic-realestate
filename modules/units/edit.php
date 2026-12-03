@@ -36,10 +36,9 @@ if (!canAccessUnit($id)) {
 
 $pageTitle = __('edit') . ' - ' . $unit['unit_number'];
 
-// Keep the unit's current property selectable even if it is no longer active.
-$stmt = $conn->prepare("SELECT id, name, property_type FROM properties
-    WHERE (status = 'active' OR id = :current_property_id)" . propertyScopeSql('id') . " ORDER BY name ASC");
-$stmt->execute(['current_property_id' => $unit['property_id']]);
+// Get active properties available to the current user.
+$stmt = $conn->query("SELECT id, name, property_type FROM properties WHERE status = 'active'"
+    . propertyScopeSql('id') . " ORDER BY name ASC");
 $properties = array_column($stmt->fetchAll(), null, 'id');
 
 // Supported currencies
@@ -164,7 +163,7 @@ require_once __DIR__ . '/../../includes/header.php';
             <div class="row g-3">
                 <!-- Property Selector -->
                 <div class="col-12 col-md-6">
-                    <label class="form-label fw-semibold"><?php _e('property', 'Property'); ?> <span class="text-danger">*</span></label>
+                    <label class="form-label fw-semibold" for="propertySelect"><?php _e('property', 'Property'); ?> <span class="text-danger">*</span></label>
                     <select name="property_id" class="form-select" required id="propertySelect">
                         <option value=""><?php _e('select_property', 'Select Property'); ?></option>
                         <?php foreach ($properties as $prop): ?>
@@ -295,18 +294,5 @@ require_once __DIR__ . '/../../includes/header.php';
         </form>
     </div>
 </div>
-
-<script>
-document.addEventListener('DOMContentLoaded', function() {
-    if (typeof $.fn.select2 !== 'undefined') {
-        $('#propertySelect').select2({
-            theme: 'bootstrap-5',
-            placeholder: '<?php echo __("select_property", "Select Property"); ?>',
-            allowClear: true,
-            width: '100%'
-        });
-    }
-});
-</script>
 
 <?php require_once __DIR__ . '/../../includes/footer.php'; ?>
